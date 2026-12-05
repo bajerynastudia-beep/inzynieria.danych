@@ -1,7 +1,7 @@
 sources:
   - name: lunchlink
-    database: inzynieria-danych-513814
-    schema: inzynieria_danych
+    database: "{{ env_var('BQ_PROJECT_ID', 'inzynieria-danych-513814') }}"
+    schema: "{{ env_var('BQ_DATASET', 'inzynieria_danych') }}"
     tables:
       - name: dostawcy
         identifier: dostawcy
