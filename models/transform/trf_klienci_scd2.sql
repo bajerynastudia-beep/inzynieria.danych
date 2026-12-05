@@ -23,6 +23,14 @@ last_version_per_day as (
 ),
 
 -- dodanie kolumn valid_from i valid_to, typowych dla SCD typu 2
+porownane as (
+    select *,
+        lag(to_json_string(struct(nazwa, miasto, adres)))
+            over (partition by id order by reference_date) as poprzedni_stan,
+        to_json_string(struct(nazwa, miasto, adres)) as stan
+    from last_version_per_day
+),
+
 version_bounds as (
 
     select
@@ -31,13 +39,14 @@ version_bounds as (
         reference_date,
         reference_date as valid_from,
         lead(reference_date) over (partition by id order by reference_date) - 1 as valid_to
-    from last_version_per_day
+    from porownane
+    where poprzedni_stan is distinct from stan
 
 )
 
 -- dodanie klucza zastępczego (ang. surrogate key) i flagi aktywnej wersji
 select
-    md5(id || reference_date) as klienci_sk,
+    to_hex(md5(concat(cast(id as string), ':', cast(reference_date as string)))) as klienci_sk,
     id,
     nazwa, miasto, adres,
     valid_from,
