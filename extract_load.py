@@ -1,14 +1,3 @@
-"""
-Extract & Load: Neon (PostgreSQL) -> BigQuery
-
-Ten skrypt jest uruchamiany przez GitHub Actions (patrz .github/workflows/load.yml).
-Zmienne środowiskowe (NEON_CONNECTION_STRING, BQ_PROJECT_ID, BQ_DATASET, BQ_TABLE,
-SOURCE_TABLE) są ustawiane w workflow, na podstawie GitHub Secrets.
-Workflow uruchamia skrypt kolejno dla każdej tabeli, w kolejności relacji PK-FK.
-
-Studenci uzupełniają / modyfikują sekcję "KONFIGURACJA" poniżej.
-"""
-
 import os
 import psycopg2
 import pandas as pd
@@ -92,6 +81,23 @@ def load_to_bigquery(client, df, types, table_ref, mode):
     return job
 
 
+def refresh_snapshot(client, frame, types, history):
+    """Zastąp migawkę i dopisz do historii tylko brakujące wersje."""
+    snapshot = history + "_snapshot"
+    load_to_bigquery(client, frame, types, snapshot, "full_refresh")
+    schema = client.get_table(snapshot).schema
+    client.create_table(bigquery.Table(history, schema=schema), exists_ok=True)
+    keys = ("zamowienie_id", "nr_pozycji") if SOURCE_TABLE == "pozycje_zamowienia" else ("id",)
+    match = " AND ".join(f"h.{key} = s.{key}" for key in (*keys, "updated_at"))
+    # Jawna kolejność kolumn odpowiada istniejącej tabeli docelowej.
+    columns = ", ".join(f"s.`{field.name}`" for field in client.get_table(history).schema)
+    query = f"""SELECT {columns} FROM `{snapshot}` s
+                WHERE NOT EXISTS (SELECT 1 FROM `{history}` h WHERE {match})"""
+    config = bigquery.QueryJobConfig(destination=history, write_disposition="WRITE_APPEND")
+    client.query(query, job_config=config).result()
+    print(f"Migawka: {snapshot}, liczba wierszy: {len(frame)}. Historia: {history}.")
+
+
 def main():
     if LOAD_MODE not in {"incremental", "full_refresh"}:
         raise ValueError(f"Nieznany LOAD_MODE: {LOAD_MODE}")
@@ -108,6 +114,10 @@ def main():
 
     if df.empty and LOAD_MODE == "incremental" and last_ts is not None:
         print("Brak nowych danych do załadowania -- kończę.")
+        return
+
+    if LOAD_MODE == "full_refresh":
+        refresh_snapshot(bq_client, df, types, table_ref)
         return
 
     job = load_to_bigquery(bq_client, df, types, table_ref, LOAD_MODE)

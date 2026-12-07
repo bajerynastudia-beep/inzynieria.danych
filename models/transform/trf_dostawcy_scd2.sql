@@ -8,7 +8,7 @@
 with base as (
 
     select *, 
-        CAST(DATE(updated_at) AS DATE) as reference_date
+        DATE(updated_at, 'Europe/Warsaw') as reference_date
     from {{ source("lunchlink", "dostawcy") }}
 
 ),
