@@ -2,9 +2,19 @@ name: Load data from Neon to BigQuery
 
 # Uruchamiane ręcznie (do testów na labie) lub wg harmonogramu
 on:
-  workflow_dispatch:      # pozwala odpalić workflow ręcznie z zakładki Actions
+  workflow_dispatch:
+    inputs:
+      load_mode:
+        description: "full_refresh odtwarza osobną migawkę i uzupełnia historię"
+        type: choice
+        options: [incremental, full_refresh]
+        default: incremental
   schedule:
-    - cron: '0 6 * * *'   # przykładowy harmonogram: codziennie o 6:00 UTC
+    - cron: '0 6 * * *'   # codziennie o 06:00 UTC
+
+concurrency:
+  group: lunchlink-landing
+  cancel-in-progress: false
 
 jobs:
   extract-and-load:
@@ -14,8 +24,10 @@ jobs:
     env:
       NEON_CONNECTION_STRING: ${{ secrets.NEON_API_KEY }}
       GOOGLE_APPLICATION_CREDENTIALS: gcp-key.json
+      LOAD_MODE: ${{ inputs.load_mode || 'incremental' }}
       BQ_PROJECT_ID: inzynieria-danych-513814
       BQ_DATASET: inzynieria_danych
+      BQ_LOCATION: ${{ vars.BQ_LOCATION || 'US' }}
 
     steps:
       - name: Checkout repository
@@ -30,7 +42,9 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Write GCP service account key to file
-        run: echo '${{ secrets.GCP_SA_KEY }}' > gcp-key.json
+        env:
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+        run: printf '%s' "$GCP_SA_KEY" > gcp-key.json
 
       # --- Sekwencyjne ładowanie tabel według relacji PK-FK ---
       # Kroki wykonują się po kolei; jeśli któryś się nie uda, kolejne nie ruszą,
@@ -66,6 +80,12 @@ jobs:
           SOURCE_TABLE: pozycje_zamowienia
           BQ_TABLE: pozycje_zamowienia
         run: python extract_load.py
+
+      - name: Uruchom LunchLink daily build po udanym ładowaniu
+        if: ${{ vars.DBT_TRIGGER_MODE == 'api' }}
+        env:
+          DBT_CLOUD_TOKEN: ${{ secrets.DBT_CLOUD_TOKEN }}
+        run: python scripts/run_dbt_job.py
 
       - name: Clean up key file
         if: always()

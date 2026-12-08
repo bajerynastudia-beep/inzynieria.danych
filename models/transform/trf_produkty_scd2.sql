@@ -8,7 +8,7 @@
 with base as (
 
     select *, 
-        CAST(DATE(updated_at) AS DATE) as reference_date
+        DATE(updated_at, 'Europe/Warsaw') as reference_date
     from {{ source("lunchlink", "produkty") }}
 
 ),
@@ -23,6 +23,14 @@ last_version_per_day as (
 ),
 
 -- dodanie kolumn valid_from i valid_to, typowych dla SCD typu 2
+porownane as (
+    select *,
+        lag(to_json_string(struct(dostawca_id, nazwa, cena, kategoria)))
+            over (partition by id order by reference_date) as poprzedni_stan,
+        to_json_string(struct(dostawca_id, nazwa, cena, kategoria)) as stan
+    from last_version_per_day
+),
+
 version_bounds as (
 
     select
@@ -31,16 +39,18 @@ version_bounds as (
         reference_date,
         reference_date as valid_from,
         lead(reference_date) over (partition by id order by reference_date) - 1 as valid_to
-    from last_version_per_day
+    from porownane
+    where poprzedni_stan is distinct from stan
 
 )
 
 -- dodanie klucza zastępczego (ang. surrogate key) i flagi aktywnej wersji
 select
-    md5(id || reference_date) as produkty_sk,
-    id,
-    dostawca_id, nazwa, cena, kategoria,
+    to_hex(md5(concat(cast(v.id as string), ':', cast(reference_date as string)))) as produkty_sk,
+    v.id,
+    v.dostawca_id, v.nazwa, v.cena, v.kategoria, d.miasto,
     valid_from,
     valid_to,
     case when valid_to is null then true else false end as is_active
-from version_bounds
+from version_bounds v
+left join {{ ref('trf_dostawcy_scd1') }} d on d.id = v.dostawca_id

@@ -1,0 +1,10 @@
+default:
+  target: dev
+  outputs:
+    dev:
+      type: bigquery
+      method: oauth
+      project: "{{ env_var('BQ_PROJECT_ID') }}"
+      dataset: "{{ env_var('DBT_DATASET', 'lunchlink_dbt') }}"
+      location: "{{ env_var('BQ_LOCATION', 'US') }}"
+      threads: 4

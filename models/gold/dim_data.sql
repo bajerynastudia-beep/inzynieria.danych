@@ -2,10 +2,10 @@
 with dni as (
 
     select day
-    from unnest((
+    from unnest(coalesce((
         select generate_date_array(min(cast(data_zamowienia as date)), max(cast(data_zamowienia as date)))
         from {{ ref('trf_zamowienia_scd1') }}
-    )) as day
+    ), array<date>[])) as day
 
 )
 
