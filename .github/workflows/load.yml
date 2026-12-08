@@ -82,6 +82,7 @@ jobs:
         run: python extract_load.py
 
       - name: Uruchom LunchLink daily build po udanym ładowaniu
+        if: ${{ vars.DBT_TRIGGER_MODE == 'api' }}
         env:
           DBT_CLOUD_TOKEN: ${{ secrets.DBT_CLOUD_TOKEN }}
         run: python scripts/run_dbt_job.py
