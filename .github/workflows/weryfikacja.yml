@@ -1,0 +1,82 @@
+name: Weryfikacja CDC i dbt w BigQuery
+on:
+  push:
+    branches: [weryfikacja-lunchlink]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: local_test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      NEON_CONNECTION_STRING: postgresql://postgres:local_test@localhost:5432/postgres
+      BQ_PROJECT_ID: inzynieria-danych-513814
+      BQ_LOCATION: US
+      BQ_DATASET: ll_check_${{ github.run_id }}_${{ github.run_attempt }}
+      DBT_DATASET: ll_dbt_${{ github.run_id }}_${{ github.run_attempt }}
+      GOOGLE_APPLICATION_CREDENTIALS: /home/runner/work/_temp/lunchlink-key.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q -r requirements.txt
+      - name: Przygotowanie odrębnych zbiorów i danych przykładowych
+        env:
+          SERVICE_KEY: ${{ secrets.GCP_SA_KEY }}
+        run: |
+          umask 077
+          printf '%s' "$SERVICE_KEY" > "$GOOGLE_APPLICATION_CREDENTIALS"
+          python - <<'PY'
+          import os
+          from google.cloud import bigquery
+          c = bigquery.Client()
+          for key in ['BQ_DATASET', 'DBT_DATASET']:
+              ds = bigquery.Dataset(c.project + '.' + os.environ[key])
+              ds.location = 'US'
+              ds.default_table_expiration_ms = 86400000
+              c.create_dataset(ds)
+          PY
+          psql "$NEON_CONNECTION_STRING" -v ON_ERROR_STOP=1 -q -f sql/01_zrodlo.sql -f sql/02_trigger_cdc.sql
+      - name: Test pełnych odświeżeń i inkrementów
+        run: |
+          for tab in dostawcy klienci produkty zamowienia pozycje_zamowienia; do
+            SOURCE_TABLE="$tab" BQ_TABLE="$tab" LOAD_MODE=full_refresh python extract_load.py
+          done
+          psql "$NEON_CONNECTION_STRING" -v ON_ERROR_STOP=1 -q -f sql/03_demo_cdc.sql
+          export SOURCE_TABLE=klienci BQ_TABLE=klienci
+          LOAD_MODE=incremental python extract_load.py
+          LOAD_MODE=incremental python extract_load.py
+          LOAD_MODE=full_refresh python extract_load.py
+          python - <<'PY'
+          import os
+          from google.cloud import bigquery
+          ds = os.environ["BQ_PROJECT_ID"] + "." + os.environ["BQ_DATASET"]
+          c = bigquery.Client()
+          stats = next(iter(c.query(f"""SELECT (SELECT COUNT(*) FROM `{ds}.klienci_snapshot`) AS migawka,
+              COUNT(*) AS historia, COUNTIF(id=1) AS wersje_id_1 FROM `{ds}.klienci`""").result()))
+          print('Po pełnym odświeżeniu:', dict(stats.items()))
+          assert tuple(stats) == (23,24,2)
+          PY
+      - name: Modele i testy dbt
+        run: dbt build --profiles-dir config --no-use-colors
+      - name: Typy obiektów Gold
+        run: |
+          python - <<'PY'
+          from google.cloud import bigquery
+          import os
+          ds = os.environ["BQ_PROJECT_ID"] + "." + os.environ["DBT_DATASET"]
+          c = bigquery.Client()
+          for name in ['dim_data','dim_klienci','dim_produkty','dim_dostawcy','fakt_sprzedaz']:
+              typ = c.get_table(f'{ds}.{name}').table_type
+              print(name,typ)
+              assert typ == 'TABLE'
+          PY
